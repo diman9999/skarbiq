@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "rewards": true,
+  "snow": true,
+  "snowFrom": "2026-11-30",
+  "snowUntil": "2027-02-01",
+  "testFrom": "2026-11-30"
+}
