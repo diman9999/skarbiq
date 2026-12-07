@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>SkarbIQ · проверка для Telegram</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #0D1612);
+    --card: var(--tg-theme-secondary-bg-color, #16221C);
+    --text: var(--tg-theme-text-color, #F1F6F3);
+    --hint: var(--tg-theme-hint-color, #A9BDB3);
+    --btn: var(--tg-theme-button-color, #1E7A4D);
+    --btnText: var(--tg-theme-button-text-color, #FFFFFF);
+    --ok: #2FA866; --bad: #E0533D; --warn: #E09B2D;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 -apple-system, system-ui, sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 18px 16px 40px; }
+  h1 { font-size: 22px; margin: 4px 0 6px; }
+  p { margin: 0 0 12px; color: var(--hint); }
+  .card { background: var(--card); border-radius: 14px; padding: 12px 14px; margin: 10px 0; }
+  .row { display: flex; gap: 10px; align-items: flex-start; }
+  .row + .row { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(127,127,127,.18); }
+  .dot { flex: none; width: 22px; height: 22px; border-radius: 11px; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 800; color: #fff; background: rgba(127,127,127,.35); margin-top: 1px; }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); } .dot.warn { background: var(--warn); }
+  .name { font-weight: 700; }
+  .det { font-size: 13px; color: var(--hint); word-break: break-word; }
+  button { all: unset; box-sizing: border-box; display: block; width: 100%; text-align: center; padding: 13px; border-radius: 12px; background: var(--btn); color: var(--btnText); font-weight: 700; cursor: pointer; margin-top: 10px; }
+  button.sec { background: var(--card); color: var(--text); }
+  button:disabled { opacity: .5; }
+  input { width: 100%; padding: 12px; border-radius: 12px; border: 1px solid rgba(127,127,127,.3); background: var(--card); color: var(--text); font: inherit; }
+  code { font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Проверка: чеки из Telegram</h1>
+  <p>Страница проверяет, может ли мини‑приложение Telegram загружать чеки прямо с телефона. Открывайте с <b>белорусского интернета</b> (без VPN).</p>
+
+  <div class="card" id="env"></div>
+
+  <button id="run">Проверить сервисы</button>
+  <div class="card" id="results" hidden></div>
+
+  <div class="card">
+    <div class="name">Настоящий чек (по желанию)</div>
+    <p class="det" style="margin:4px 0 8px">Ссылка из QR электронного чека Доброном, Евроопт, Webkassa или iKassa.</p>
+    <input id="link" placeholder="https://…" inputmode="url" autocomplete="off">
+    <button class="sec" id="scan">Сканировать QR</button>
+    <button class="sec" id="real">Загрузить этот чек</button>
+    <div id="realOut" class="det" style="margin-top:10px"></div>
+  </div>
+
+  <button class="sec" id="copy">Скопировать отчёт</button>
+</main>
+
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
+const inTelegram = !!(tg && tg.initData !== undefined && tg.platform && tg.platform !== 'unknown');
+const report = [];
+const $ = (id) => document.getElementById(id);
+
+function rowHTML(state, name, det) {
+  const sym = { ok: '✓', bad: '✕', warn: '!', wait: '…' }[state] || '…';
+  return `<div class="row"><div class="dot ${state}">${sym}</div><div><div class="name">${name}</div><div class="det">${det}</div></div></div>`;
+}
+
+// Среда: Telegram или браузер, страна IP
+async function env() {
+  let country = '…';
+  try {
+    const r = await fetch('https://api.country.is/', { cache: 'no-store' });
+    country = (await r.json()).country || '?';
+  } catch (e) { country = 'не удалось определить'; }
+  const tgLine = inTelegram ? `да (${tg.platform}, версия ${tg.version})` : 'нет — открыто в обычном браузере';
+  $('env').innerHTML =
+    rowHTML(inTelegram ? 'ok' : 'warn', 'Внутри Telegram', tgLine) +
+    rowHTML(country === 'BY' ? 'ok' : 'bad', 'Страна интернета', country === 'BY' ? 'Беларусь' : `${country} — сервисы чеков пускают только белорусские сети, результаты будут неточными`) +
+    rowHTML('ok', 'Адрес страницы', location.origin);
+  report.push(`Telegram: ${tgLine}`, `Страна IP: ${country}`, `Origin: ${location.origin}`, `UA: ${navigator.userAgent}`);
+}
+
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+}
+
+// Пустые запросы: проверяем только, пускает ли браузер страницу к сервису.
+const SERVICES = [
+  { name: 'Налоговая (ch.info-center.by)', url: 'https://ch.info-center.by/', opts: { method: 'GET' },
+    note: 'Даже при «зелёном» результате нужна reCAPTCHA, привязанная к сайту налоговой, — см. итог.' },
+  { name: 'Доброном', url: 'https://api.dobronom.by:10802/Json', opts: { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ CRC: '', Packet: { JWT: '', MethodName: 'DiscountClub.GetVirtualReceipt', ServiceNumber: '32BFD693-DFEE-4147-BF37-E37C45DA52FA', Data: { CreditGroupGUID: '000000-00000000-0000-0000-0000-000000000000' } } }) } },
+  { name: 'Евроопт', url: 'https://rest.eurotorg.by/10101/Json', opts: { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ CRC: '', Packet: { JWT: '', MethodName: 'DiscountClub.GetVirtualReceipt', ServiceNumber: '04FA4558-EF8A-4783-A112-036204888532', Data: { CreditGroupGUID: '000000-00000000-0000-0000-0000-000000000000' } } }) } },
+  { name: 'Webkassa', url: 'https://webkassa.by/rsCashAppsWeb/noauth/files/print-forms/checks/000000000000000000000000', opts: { method: 'GET' } },
+  { name: 'iKassa', url: 'https://receipts.cloud.ikassa.by/render/000000000000000000000000', opts: { method: 'GET' } },
+];
+
+// 1) no-cors: сервер вообще доступен с этого интернета?
+// 2) обычный запрос: отдаёт ли сервер разрешение (CORS) читать ответ?
+async function probe(s) {
+  let reachable = false;
+  try { await withTimeout(fetch(s.url, { method: 'GET', mode: 'no-cors', cache: 'no-store' }), 12000); reachable = true; }
+  catch (e) { reachable = false; }
+  if (!reachable) return { state: 'bad', det: 'Сервер недоступен с этого интернета (не белорусская сеть или сбой).', short: 'недоступен' };
+  try {
+    const r = await withTimeout(fetch(s.url, { ...s.opts, mode: 'cors', cache: 'no-store' }), 15000);
+    return { state: 'ok', det: `CORS разрешён: браузер прочитал ответ (HTTP ${r.status}).`, short: `CORS ок, HTTP ${r.status}` };
+  } catch (e) {
+    return { state: 'bad', det: 'Сервер доступен, но браузер заблокировал чтение ответа (CORS).', short: 'заблокирован CORS' };
+  }
+}
+
+$('run').onclick = async () => {
+  $('run').disabled = true;
+  const box = $('results'); box.hidden = false;
+  box.innerHTML = SERVICES.map(s => rowHTML('wait', s.name, 'проверяем…')).join('');
+  const results = [];
+  for (let i = 0; i < SERVICES.length; i++) {
+    const s = SERVICES[i];
+    const res = await probe(s);
+    results[i] = res;
+    report.push(`${s.name}: ${res.short}`);
+    box.innerHTML = SERVICES.map((x, j) => results[j]
+      ? rowHTML(results[j].state, x.name, results[j].det + (x.note ? `<br>${x.note}` : ''))
+      : rowHTML('wait', x.name, 'проверяем…')).join('');
+  }
+  const okChains = SERVICES.filter((s, i) => i > 0 && results[i].state === 'ok').map(s => s.name);
+  const allDown = results.every(r => r.short === 'недоступен');
+  const summary = allDown
+    ? 'Сервисы недоступны с этого интернета — результат не показателен. Повторите с белорусской сети без VPN.'
+    : okChains.length
+    ?`Из мини‑приложения можно грузить: ${okChains.join(', ')}. Налоговая — только через reCAPTCHA её сайта, из чужого адреса её не пройти.`
+    : 'Ни один сервис не разрешил чтение из браузера. Без своего прокси с белорусским IP мини‑приложение чеки не загрузит.';
+  box.innerHTML += rowHTML(allDown ? 'warn' : okChains.length ? 'warn' : 'bad', 'Итог', summary);
+  report.push(`Итог: ${summary}`);
+  $('run').disabled = false;
+};
+
+// Настоящий чек — как в приложении
+function realRequest(link) {
+  let u; try { u = new URL(link.trim()); } catch (e) { return null; }
+  const host = u.hostname.toLowerCase(), id = u.pathname.split('/').filter(Boolean).pop() || '';
+  const chain = (domain, endpoint, service) => ({ endpoint, opts: { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ CRC: '', Packet: { JWT: '', MethodName: 'DiscountClub.GetVirtualReceipt', ServiceNumber: service, Data: { CreditGroupGUID: id.toUpperCase() } } }) } });
+  if (host.endsWith('dobronom.by')) return { name: 'Доброном', ...chain(host, 'https://api.dobronom.by:10802/Json', '32BFD693-DFEE-4147-BF37-E37C45DA52FA') };
+  if (host.endsWith('eplus.by')) return { name: 'Евроопт', ...chain(host, 'https://rest.eurotorg.by/10101/Json', '04FA4558-EF8A-4783-A112-036204888532') };
+  if (host.endsWith('webkassa.by')) { const uid = u.searchParams.get('uid') || id;
+    return { name: 'Webkassa', endpoint: `https://webkassa.by/rsCashAppsWeb/noauth/files/print-forms/checks/${uid}`, opts: { method: 'GET' } }; }
+  if (host.endsWith('ikassa.by')) return { name: 'iKassa', endpoint: link.trim(), opts: { method: 'GET' } };
+  return null;
+}
+
+$('real').onclick = async () => {
+  const req = realRequest($('link').value);
+  const out = $('realOut');
+  if (!req) { out.textContent = 'Не похоже на ссылку электронного чека Доброном, Евроопт, Webkassa или iKassa. Чеки налоговой (ch.info-center.by) отсюда не проверить.'; return; }
+  out.textContent = `${req.name}: загружаем…`;
+  try {
+    const r = await withTimeout(fetch(req.endpoint, { ...req.opts, mode: 'cors', cache: 'no-store' }), 20000);
+    const buf = new Uint8Array(await r.arrayBuffer());
+    const head = new TextDecoder().decode(buf.slice(0, 5));
+    const kind = head.startsWith('%PDF') ? 'PDF' : head.startsWith('<') ? 'HTML' : head.startsWith('{') || head.startsWith('[') ? 'JSON' : 'другое';
+    out.textContent = `${req.name}: ✓ получено ${buf.length} байт, HTTP ${r.status}, формат ${kind}.`;
+  } catch (e) {
+    out.textContent = `${req.name}: ✕ не загрузилось (${e.message === 'timeout' ? 'нет ответа' : 'CORS или сеть'}).`;
+  }
+  report.push(`Настоящий чек — ${out.textContent}`);
+};
+
+$('scan').onclick = () => {
+  if (!tg || !tg.showScanQrPopup) { $('realOut').textContent = 'Сканер есть только внутри Telegram. Вставьте ссылку вручную.'; return; }
+  tg.showScanQrPopup({ text: 'Наведите на QR чека' }, (text) => { $('link').value = text; tg.closeScanQrPopup(); return true; });
+};
+
+$('copy').onclick = async () => {
+  const text = ['SkarbIQ · проверка Telegram', new Date().toISOString(), ...report].join('\n');
+  try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Скопировано ✓'; }
+  catch (e) { prompt('Скопируйте отчёт:', text); }
+};
+
+env();
+</script>
+</body>
+</html>
